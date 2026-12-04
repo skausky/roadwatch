@@ -1,0 +1,10 @@
+.pio/
+.vscode/
+__pycache__/
+# Local only, never published
+src/raw/rw_local.h
+master_oui.*
+*.log
+*.jsonl
+scan_results.txt
+rw_test
