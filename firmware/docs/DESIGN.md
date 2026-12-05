@@ -272,25 +272,33 @@ Rename the phone's hotspot to `IBR900-test` and turn it on. It matches the Cradl
 
 ## Reference projects (actively maintained; reuse their research)
 
-- **OUI-SPY Unified** (`colonelpanichacks/oui-spy-unified-blue`): multi-mode firmware for the XIAO ESP32-S3. Its Flock-You mode is Wi-Fi promiscuous on channels 1, 6, and 11 with a **39-entry Flock OUI list**, receiver-address (addr1) matching, and a **wildcard probe-request signature** (probe request, zero-length SSID, known OUI). In a drive test that signature caught 11 of 12 cameras with 2 false positives. Its detector mode's database has the Axon signatures listed above. It has no iPhone path: output goes over USB serial to a Flask app, or through the board's own Wi-Fi hotspot. No license is listed on the unified repo, so ask before republishing derived code.
+- **OUI-SPY Unified** (`colonelpanichacks/oui-spy-unified-blue`): multi-mode firmware for the XIAO ESP32-S3. Its Flock-You mode is Wi-Fi promiscuous on channels 1, 6, and 11 with a **39-entry Flock OUI list**, receiver-address (addr1) matching, and a **wildcard probe-request signature** (probe request, zero-length SSID, known OUI). In a drive test that signature caught 11 of 12 cameras with 2 false positives. Its detector mode's database has the Axon signatures listed above. It has no iPhone path: output goes over USB serial to a Flask app, or through the board's own Wi-Fi hotspot. MIT licensed (Copyright (c) 2026 colonelpanichacks); RoadWatch keeps that notice in its `LICENSE`.
 - **flock-you** (`colonelpanichacks/flock-you`, MIT): the original Flock detector plus its Flask dashboard.
 - **flock-you-esp32** (`simeononsecurity/flock-you-esp32`): a port to classic ESP32 DevKit boards, including a build with BLE running alongside. Relevant to the Inland board.
 - **nyanBOX** (`jbohack/nyanBOX`): its "LE Gear Detector" covers 40+ law-enforcement vendors. Good source for expanding the OUI list.
 - **DeFlock**: a crowdsourced map of ALPR camera locations.
 
-## Roadmap (next tasks, in rough priority)
+## Roadmap
 
-1. **Role flags in the firmware:** `ROLE_BLE` for the WaveShare (BLE scan and phone link, Wi-Fi off) and `ROLE_WIFI` for the Inland (Wi-Fi sniffing, buzzer, and phone link, no BLE scanning).
-2. **Two-board dashboard:** connect to RoadWatch-A and RoadWatch-B at the same time in Bluefy and merge their detections. Web Bluetooth allows multiple GATT connections; each needs its own reconnect logic.
-3. **Port OUI-SPY's Flock detection:** the 39-OUI list, addr1 matching, and the wildcard probe signature into the Wi-Fi role.
-4. **WaveShare screen and RGB LED alerts** (blue, amber, magenta). This needs the board's confirmed pinout: an ST7789-class 172×320 LCD and the RGB LED's GPIO.
-5. **microSD logging** on the WaveShare.
-6. **Confidence levels** (strong: Flock probe signature or Axon UUID; weak: OUI only) and a detection-method field in the protocol and UI.
-7. **Filtering** of EMS, fire, and bus false positives for vehicle routers.
-8. **Optional later:** a roof-mounted external antenna. Neither current board has a U.FL connector, so this needs a U.FL board (for example an ESP32-WROOM-32U or XIAO ESP32-S3) plus an MHF1-to-RP-SMA pigtail.
+The original two-board roadmap (2026-09-29) is done or superseded by the three-board design:
+
+- **Board roles:** done as per-env build flags (`FY_ENABLE_WIFI`, `FY_ENABLE_BLE_SCAN`, `RW_LINK_CENTRAL`, …) in `platformio.ini`, not `ROLE_BLE`/`ROLE_WIFI`.
+- **Two-board dashboard:** superseded. The phone connects only to RoadWatch-A, which relays B and merges A/C hits (`rwMerge`).
+- **OUI-SPY Flock detection** (OUI list, addr1 matching, wildcard probe signature): ported.
+- **WaveShare screen and RGB LED alerts:** done (`rw_display.h`, WS2812 on GPIO 38).
+- **microSD logging:** done on A, holding all three boards' hits and survey lines.
+- **Confidence and detection method:** done (`cf`, `md` in the protocol and dashboard).
+- **EMS / fire / transit filtering:** transit and consumer-hotspot demotion done (`rw_roadsig.h`); EMS and fire are not yet told apart from police fleet.
+
+Next:
+
+1. **Drive-test and measure** warning distance and time per target type, and replace the estimates under "Performance expectations".
+2. **5 GHz coverage:** a dual-band ESP32-C5 board as a further sniffer (needs ESP-IDF 5.5 / Arduino 3.x).
+3. **External antenna:** a U.FL board (for example an ESP32-WROOM-32U or XIAO ESP32-S3) plus an MHF1-to-RP-SMA pigtail, mounted on the roof or high on the windshield.
+4. **Narrow A's channel sweep** to `10,9,8,7,5,4,3,2` once C has proved reliable.
+5. **`tools/survey_report.py`**, the survey log summariser, is unfinished.
 
 ## Open questions
 
-- The WaveShare's exact GPIO map: LCD, RGB LED, and which edge holes are usable.
-- Whether the Inland board's headers are fully populated (they appear to be).
+- Whether the ST7789 column offset (34) is right for this panel, and the WS2812 colour order.
 - Which signal (Wi-Fi or BLE) triggered the earlier 10-second detection.
