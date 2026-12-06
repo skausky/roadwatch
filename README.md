@@ -44,6 +44,7 @@ ch 11/6/1          screen, merge, SD    buzzer
 | Police / fleet close (≥ -70 dBm) | alarm once on crossing | | alarm again only if 8 dB closer |
 | Fleet router | 2 beeps | ping when strong and closing | silent |
 | Flock / ALPR | 1 long beep | ping when strong and closing | silent |
+| Flock? (wildcard probe from a shared chip prefix, no fingerprint) | silent, shown on phone and screen | | |
 | Drone | 2 faint blips (max 1 per minute) | | |
 | Ring / CCTV | silent | | |
 

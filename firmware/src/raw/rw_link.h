@@ -1098,6 +1098,7 @@ struct RwDev {
   AlertType type;         // alert type behind cf
   float     ema;
   float     lastSentEma;
+  uint32_t  firstSeen;    // (re)discovery time: channel focus only for fresh devices
   uint32_t  lastSeen;
   uint32_t  lastSent;
   uint16_t  count;
@@ -1247,6 +1248,11 @@ static void rwTrackHit(AlertType type, const uint8_t* mac, int8_t rssi, const ch
   if (slot < 0) slot = (freeSlot >= 0) ? freeSlot : oldest;   // else evict the longest-silent
   RwDev& d = rwDev[slot];
 
+  // addr1 / addr3 "echo" hits: the frame came from some other station
+  // talking to this device, so its RSSI is that station's, not the device's.
+  const bool echo = type == ALERT_OUI_ADDR1 || type == ALERT_OUI_ADDR3;
+  bool promoted = false;   // turned more urgent (fleet -> police): say so now
+
   if (isNew) {
     memset(&d, 0, sizeof(d));
     d.used = true;
@@ -1256,13 +1262,18 @@ static void rwTrackHit(AlertType type, const uint8_t* mac, int8_t rssi, const ch
     d.cf   = tier;
     d.type = type;
     d.ema  = d.lastSentEma = rssi;
+    d.firstSeen = now;
     if (label) strlcpy(d.label, label, sizeof(d.label));
   } else {
-    d.ema = RW_EMA_ALPHA * rssi + (1.0f - RW_EMA_ALPHA) * d.ema;
-    // A transit demotion sticks: a later fleet OUI hit on the same router
-    // must not promote it back to amber.
-    if (tier > d.cf && !(d.cat == RW_LOW && cat == RW_FLEET)) {
-      d.cf = tier; d.type = type; d.cat = cat;
+    // Echo RSSI only while echoes are all we have for this device.
+    if (!echo || d.cf <= TIER_ECHO)
+      d.ema = RW_EMA_ALPHA * rssi + (1.0f - RW_EMA_ALPHA) * d.ema;
+    // Category: rwTrackAdopt (rw_policy.h). A transit demotion sticks, and
+    // an SSID rule beats the router's bare vendor OUI.
+    if (rwTrackAdopt(d.cat, d.cf, cat, tier, road >= 0)) {
+      promoted = cat < d.cat && cat != RW_LOW;
+      if (tier > d.cf) d.cf = tier;
+      d.type = type; d.cat = cat;
       d.label[0] = '\0';
       if (label) strlcpy(d.label, label, sizeof(d.label));
     }
@@ -1274,17 +1285,37 @@ static void rwTrackHit(AlertType type, const uint8_t* mac, int8_t rssi, const ch
 
   if (isNew && d.cat == RW_FLEET) d.holdUntil = (now + RW_FLEET_HOLD_MS) | 1;
 
-  // Strong-signal alarm: police / fleet this loud is right here.
-  const bool close = (d.cat == RW_POLICE || d.cat == RW_FLEET) && rssi >= RW_CLOSE_RSSI &&
+  // Strong-signal alarm: police / fleet this loud is right here. Never on an
+  // echo: a phone next to you talking to a distant router isn't the router.
+  const bool close = !echo && (d.cat == RW_POLICE || d.cat == RW_FLEET) &&
+                     rssi >= RW_CLOSE_RSSI &&
                      (!d.closeAt || now - d.closeAt >= RW_CLOSE_GAP_MS);
   if (close) { d.closeAt = now; d.close = true; }
 
-  const bool held = d.holdUntil != 0;
+  // The fleet hold only waits for a transit sibling; a router that has just
+  // shown itself to be police goes out at once.
+  const bool wasHeld = d.holdUntil != 0;
+  const bool held    = wasHeld && !(promoted && d.cat == RW_POLICE);
   const uint32_t minGap = (d.cat == RW_LOW) ? RW_LOW_SEND_MIN_MS : RW_SEND_MIN_MS;
-  if (!rwShouldSend(isNew, held, close, now - d.lastSent, minGap)) return;
-  const bool sendAsNew = isNew || held;   // a released hold is still the first sighting
+  if (!rwShouldSend(isNew, held, close || promoted, now - d.lastSent, minGap)) return;
+  const bool sendAsNew = isNew || wasHeld;   // a released hold is still the first sighting
   d.holdUntil = 0;
   rwSendDev(d, sendAsNew);
+}
+
+// Channel focus (flockyou_promiscious.cpp) only for police / fleet devices
+// this board started tracking recently. Not for ignored sites, transit-
+// demoted buses (low) or a router you've been parked next to: those would
+// pin the hopper on one channel for 1.2 s in every 4 s.
+#define RW_FOCUS_FRESH_MS 30000
+static bool rwWantsFocus(const uint8_t* mac) {
+  const uint32_t now = millis();
+  for (int i = 0; i < RW_TRACK_SLOTS; i++) {
+    const RwDev& d = rwDev[i];
+    if (!d.used || memcmp(d.mac, mac, 6) != 0) continue;
+    return (d.cat == RW_POLICE || d.cat == RW_FLEET) && now - d.firstSeen < RW_FOCUS_FRESH_MS;
+  }
+  return false;
 }
 
 // Release fleet routers whose hold ran out (as low if a transit sibling showed up).

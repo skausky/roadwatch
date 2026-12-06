@@ -69,16 +69,6 @@ static const RoadSsidRule road_ssid_rules[] = {
   {"coban",         RS_TOKEN,        RS_POLICE, true,  false, false, "Coban in-car video"},
   {"axon",          RS_TOKEN,        RS_POLICE, true,  false, false, "Axon device"},
   {"taser",         RS_SUB,          RS_POLICE, true,  false, false, "Axon TASER"},
-
-  // --- local agencies: only on a fleet/police-vendor router (Cradlepoint,
-  // Sierra, ...). Add your own town / county abbreviations here. ---
-  {"TWN",            RS_TOKEN,        RS_POLICE, false, false, true,  "Agency router"},  // example: a town fleet tag
-  {"village",       RS_SUB,          RS_POLICE, false, false, true,  "Agency router"},
-  {"city",          RS_TOKEN,        RS_POLICE, false, false, true,  "Agency router"},
-  {"county",        RS_SUB,          RS_POLICE, false, false, true,  "Agency router"},
-  {"squad",         RS_SUB,          RS_POLICE, false, false, true,  "Squad router"},
-  {"unit",          RS_TOKEN,        RS_POLICE, false, false, true,  "Squad router"},
-  {"PSAP",          RS_TOKEN,        RS_POLICE, false, false, true,  "Agency router"},
   {"firstnet",      RS_SUB,          RS_POLICE, false, false, false, "FirstNet router"},
 
   // --- fleet / emergency-vehicle routers: factory-default SSIDs ---
@@ -113,6 +103,18 @@ static const RoadSsidRule road_ssid_rules[] = {
   {"MiFi",          RS_PREFIX,       RS_LOW,    false, true,  true,  "Consumer hotspot"},
   {"Jetpack",       RS_SUB,          RS_LOW,    false, true,  true,  "Consumer hotspot"},
   {"Inseego",       RS_PREFIX,       RS_LOW,    false, true,  true,  "Consumer hotspot"},
+
+  // --- local agencies: only on a fleet/police-vendor router (Cradlepoint,
+  // Sierra, ...). Add your own town / county abbreviations here. After the
+  // transit rules on purpose: "City Transit" on a bus Cradlepoint is a bus,
+  // not the city's squad car. ---
+  {"TWN",           RS_TOKEN,        RS_POLICE, false, false, true,  "Agency router"},  // example: a town fleet tag
+  {"village",       RS_SUB,          RS_POLICE, false, false, true,  "Agency router"},
+  {"city",          RS_TOKEN,        RS_POLICE, false, false, true,  "Agency router"},
+  {"county",        RS_SUB,          RS_POLICE, false, false, true,  "Agency router"},
+  {"squad",         RS_SUB,          RS_POLICE, false, false, true,  "Squad router"},
+  {"unit",          RS_TOKEN,        RS_POLICE, false, false, true,  "Squad router"},
+  {"PSAP",          RS_TOKEN,        RS_POLICE, false, false, true,  "Agency router"},
 };
 static const int ROAD_SSID_RULE_COUNT = sizeof(road_ssid_rules) / sizeof(road_ssid_rules[0]);
 
@@ -179,13 +181,28 @@ static inline bool rsRuleMatches(const RoadSsidRule& r, const char* ssid) {
 //             rules with .probes apply.
 //   fleetOui: the transmitter has a fleet/police vendor prefix, which
 //             unlocks the local-agency rules.
+// Joke home networks ("Police Surveillance Van", "Not The Police", "FBI
+// Stakeout"): common, fixed, and never an agency's own name. These words
+// switch the police rules off for that SSID (fleet / transit rules still apply).
+static inline bool rsJokeSsid(const char* ssid) {
+  static const char* const words[] = {"van", "not", "fbi", "cia", "nsa", "surveillance",
+                                      "stakeout", "undercover", "spy", "definitely"};
+  return rsAnyToken(ssid, [](const char* t, size_t len) {
+    for (const char* w : words)
+      if (strlen(w) == len && strncasecmp(t, w, len) == 0) return true;
+    return false;
+  });
+}
+
 static int rwRoadSsidRule(const char* ssid, bool ownName, bool fleetOui) {
   if (!ssid || !ssid[0]) return -1;
   for (int i = 0; i < ROAD_SSID_RULE_COUNT; i++) {
     const RoadSsidRule& r = road_ssid_rules[i];
     if (ownName && !r.probes) continue;
     if (r.fleetOui && !fleetOui) continue;
-    if (rsRuleMatches(r, ssid)) return i;
+    if (!rsRuleMatches(r, ssid)) continue;
+    if (r.cat == RS_POLICE && rsJokeSsid(ssid)) continue;   // only checked on a police match
+    return i;
   }
   return -1;
 }

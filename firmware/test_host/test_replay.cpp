@@ -59,16 +59,19 @@ static Detection process(const Frame& f, unsigned queueUsed = 200) {
   const int si = rwOuiIndex(f.mac);
   const int sc = (si >= 0) ? surv_oui_meta[si].cat : -1;
 
-  // Path 1: SSID rule (beacon / probe response / probe request).
-  const int road = rwRoadSsidRule(f.ssid, f.probeReq, rwIsFleetish(f.mac));
-  if (road >= 0 && rwQueueAdmit(false, sc, queueUsed, 256)) {
-    d = {true, road_ssid_rules[road].cat, road_ssid_rules[road].label};
-  }
-  // Path 2: plain OUI on addr2. The SSID label wins when both fire (higher
-  // tier in the tracker is equal; the road rule is more specific).
-  if (!d.emitted && si >= 0 && rwQueueAdmit(true, sc, queueUsed, 256)) {
+  // The sniffer queues the frame's plain addr2 OUI hit FIRST, then its SSID
+  // rule hit; the tracker sees them in that order, both at tier 2
+  // (TIER_OUI). Its category is whatever rwTrackAdopt lets stand.
+  const uint8_t TIER = 2;
+  if (si >= 0 && rwQueueAdmit(true, sc, queueUsed, 256)) {
     const int8_t cat = rwPhoneCatFor(sc, false, false, false, false);
     if (cat >= 0) d = {true, cat, surv_oui_meta[si].vendor};
+  }
+  const int road = rwRoadSsidRule(f.ssid, f.probeReq, rwIsFleetish(f.mac));
+  if (road >= 0 && rwQueueAdmit(false, sc, queueUsed, 256)) {
+    const int8_t cat = road_ssid_rules[road].cat;
+    if (!d.emitted || rwTrackAdopt(d.cat, TIER, cat, TIER, true))
+      d = {true, cat, road_ssid_rules[road].label};
   }
   if (!d.emitted) return d;
 
@@ -95,6 +98,29 @@ static void testDgRing() {
   const Detection h = process(hidden, 250);
   CHECK(h.emitted);
   CHECK(h.cat == RW_FLEET);
+}
+
+// Category changes on a device the tracker already has (rw_link.h rwTrackHit).
+static void testTrackAdopt() {
+  CHECK(rwTrackAdopt(RW_FLEET, 2, RW_POLICE, 2, true));    // agency SSID after the OUI hit
+  CHECK(rwTrackAdopt(RW_FLEET, 2, RW_LOW, 2, true));       // Ford Pro / transit SSID
+  CHECK(!rwTrackAdopt(RW_FLEET, 2, RW_POLICE, 2, false));  // not an SSID rule: tier decides
+  CHECK(!rwTrackAdopt(RW_LOW, 2, RW_FLEET, 4, false));     // demotion sticks, any tier
+  CHECK(!rwTrackAdopt(RW_LOW, 2, RW_FLEET, 2, true));
+  CHECK(rwTrackAdopt(RW_LOW, 3, RW_FLOCK, 4, false));      // probe -> IE fingerprint
+  CHECK(!rwTrackAdopt(RW_POLICE, 2, RW_FLEET, 2, true));   // police isn't downgraded
+}
+
+// "(Flock?)" chip prefixes: a wildcard probe alone is shown, silent; the IE
+// fingerprint or Flock's own OUI beeps.
+static void testFlockProbe() {
+  const uint8_t liteon[3] = {0x14, 0x5a, 0xfc};
+  const int si = rwOuiIndex(liteon);
+  CHECK(si >= 0 && surv_oui_meta[si].cat == SC_FLOCK_PROBABLE);
+  CHECK(rwPhoneCatFor(SC_FLOCK_PROBABLE, false, false, false, true) == RW_LOW);
+  CHECK(rwPhoneCatFor(SC_FLOCK_PROBABLE, true, false, false, true) == RW_FLOCK);
+  CHECK(rwPhoneCatFor(SC_FLOCK, false, false, false, true) == RW_FLOCK);
+  CHECK(rwPhoneCatFor(SC_FLOCK_PROBABLE, false, false, false, false) == -1);
 }
 
 static void testTransitBus() {
@@ -178,6 +204,16 @@ static void testNames() {
   CHECK(rwRoadSsidRule("Ibrahim's wifi", false, false) < 0);
   CHECK(rwRoadSsidRule("UPDATE", false, false) < 0);        // not a 3-5 letter *PD token...
   CHECK(rwRoadSsidRule("Doctavia", false, false) < 0);
+  // Joke home networks aren't police...
+  CHECK(rwRoadSsidRule("Police Surveillance Van", false, false) < 0);
+  CHECK(rwRoadSsidRule("Not The Police", false, false) < 0);
+  CHECK(rwRoadSsidRule("FBI Van 3 NYPD", false, false) < 0);
+  CHECK(rwRoadSsidRule("Vancouver Police", false, false) >= 0);   // "van" is a whole word only
+  // ...and a bus's "City Transit" on a Cradlepoint is a bus, not the city.
+  const int ct = rwRoadSsidRule("City Transit WiFi", false, true);
+  CHECK(ct >= 0 && road_ssid_rules[ct].cat == RW_LOW && road_ssid_rules[ct].demote);
+  const int cy = rwRoadSsidRule("City Fleet 12", false, true);
+  CHECK(cy >= 0 && road_ssid_rules[cy].cat == RW_POLICE);
   // Consumer Inseego gear on the drive: demoted, not amber.
   const int v = rwRoadSsidRule("Verizon-M3100-0000", false, true);
   CHECK(v >= 0 && road_ssid_rules[v].demote && road_ssid_rules[v].cat == RW_LOW);
@@ -279,6 +315,16 @@ static void testAlertScenarios() {
     CHECK(rwAlertDecide(b, {RW_LOW, true, true, -80, 0}, 30000, drone).snd == RW_SND_NONE);
     CHECK(rwAlertDecide(c, {RW_LOW, true, true, -80, 0}, 71000, drone).snd == RW_SND_DRONE);
   }
+  // A fleet router whose agency SSID turns up after its first beep: B
+  // announces it again as police (burst + Geiger), once.
+  {
+    RwAlertState s{};
+    CHECK(rwAlertDecide(s, {RW_FLEET, false, true, -85, 0}, 0, drone).snd == RW_SND_FLEET);
+    RwAlertOut o = rwAlertDecide(s, {RW_POLICE, false, false, -84, 1}, 1000, drone);
+    CHECK(o.isNew && o.snd == RW_SND_POLICE && o.geiger);
+    o = rwAlertDecide(s, {RW_POLICE, false, false, -83, 1}, 2000, drone);
+    CHECK(!o.isNew && o.snd == RW_SND_NONE);
+  }
   // Ring / CCTV: never.
   {
     RwAlertState s{};
@@ -291,6 +337,8 @@ int main() {
   testRemoteNew();
   testBuzzArb();
   testDgRing();
+  testTrackAdopt();
+  testFlockProbe();
   testTransitBus();
   testQueuePolicy();
   testSendPolicy();

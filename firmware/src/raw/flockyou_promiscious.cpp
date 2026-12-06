@@ -201,6 +201,13 @@ static const size_t SSID_KEYWORD_COUNT = sizeof(target_ssid_keywords) / sizeof(t
 #define FY_SESSION_TMP       "/session.tmp"
 #define FY_PREV_FILE         "/prev_session.json"
 #define AUTOSAVE_INTERVAL_MS 60000
+// Flock-You's Flask-era session file. RoadWatch never reads it, and each
+// save rewrites ~30 KB of flash every minute: flash writes pause both cores
+// (sniffer task, NimBLE host, the buzzer task) for tens of ms at a time.
+// The RoadWatch envs build with 0; A's SD card is the drive log.
+#ifndef FY_SESSION_PERSIST
+#define FY_SESSION_PERSIST 1
+#endif
 
 // ============================================================
 // TARGET OUI LIST  (all lowercase, colons only)
@@ -1296,6 +1303,10 @@ static void fyPromotePrevSession() {
 #define FY_NUS_RX_UUID  "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  // peer → device
 #define FY_NUS_TX_UUID  "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  // device → peer
 #define FY_NUS_MTU      185   // dashboard lines are < 180 bytes: one notify each
+// Slave latency a peer board (B / C) asks RoadWatch-A for; see onConnect.
+#ifndef RW_PEER_LATENCY
+#define RW_PEER_LATENCY 0
+#endif
 
 static NimBLECharacteristic* fyNusTx        = nullptr;
 // A count, not a flag: RoadWatch-B can have board A and a phone at once.
@@ -1314,13 +1325,17 @@ class FYNusServerCallbacks : public NimBLEServerCallbacks {
 #if defined(RW_LINK_CENTRAL) && RW_LINK_CENTRAL
     srv->updateConnParams(desc->conn_handle, 80, 96, 4, 400);  // 1.25 ms / 10 ms units
 #else
-    // B / C: the one connecting is RoadWatch-A, and A writes hits for B's
-    // buzzer. With slave latency 4 a peripheral may sleep through 4 events,
-    // so a write could wait (4+1) x 120 ms = 600 ms before B even heard it.
-    // Latency 0 at 30-50 ms: a hit reaches B within ~50 ms, at a cost of a
-    // few percent of B's scan time. (Still inside Apple's rules if a phone
-    // connects here directly: min >= 15 ms, min + 15 <= max.)
-    srv->updateConnParams(desc->conn_handle, 24, 40, 0, 400);
+    // B / C: the one connecting is RoadWatch-A.
+    // B: A writes hits for B's buzzer. With slave latency 4 a peripheral may
+    // sleep through 4 events, so a write could wait (4+1) x 120 ms = 600 ms
+    // before B even heard it. Latency 0 at 30-50 ms: a hit reaches B within
+    // ~50 ms, at a cost of a few percent of B's scan time.
+    // C: only sends. Slave latency never delays a peripheral's own
+    // notifications (it wakes for any event when it has data), so C skips
+    // idle events (RW_PEER_LATENCY=4 in its env) and gives that airtime back
+    // to the Wi-Fi sniffer. (Inside Apple's rules either way: min >= 15 ms,
+    // min + 15 <= max, max x (latency + 1) <= 2 s.)
+    srv->updateConnParams(desc->conn_handle, 24, 40, RW_PEER_LATENCY, 400);
 #endif
   }
   void onDisconnect(NimBLEServer*) override {
@@ -2072,8 +2087,11 @@ static void drainAlertQueue() {
                isBle ? 0 : e.channel);
 
     // Police / fleet heard on Wi-Fi: stay on that channel a moment to collect
-    // more frames (a weak first beacon becomes a tracked signal).
-    if (!isBle && (ledCat == LC_POLICE || ledCat == LC_FLEET)) fyFocusChannel(e.channel);
+    // more frames (a weak first beacon becomes a tracked signal). Only for
+    // freshly found devices the tracker kept (rwWantsFocus): not ignored
+    // sites, demoted buses or a router that's been next to us for a while.
+    if (!isBle && (ledCat == LC_POLICE || ledCat == LC_FLEET) && rwWantsFocus(e.mac))
+      fyFocusChannel(e.channel);
 
     // Serial-rate-limit: suppress emit/beep/flash within ALERT_COOLDOWN_MS.
     // A higher-tier hit is allowed through mid-cooldown (see the function).
@@ -2282,8 +2300,11 @@ static FYBleCallbacks fyBleCb;
 #define FY_BLE_ROUND_S     (FY_BLE_ACTIVE ? 30 : 0)
 
 // The scan also ends on its own now and then (host reset, connection churn
-// when RoadWatch-A links in). Restart it whenever it isn't running.
-#define FY_BLE_WATCHDOG_MS 500
+// when RoadWatch-A links in), and an active scan ends every round. Restart it
+// whenever it isn't running. isScanning() is a flag read, so checking every
+// 20 ms costs nothing and leaves no blind gap (500 ms here was up to half a
+// second deaf every 30 s round).
+#define FY_BLE_WATCHDOG_MS 20
 static unsigned long fyBleWatchAt = 0;
 static void fyBleWatchdog() {
   if (millis() - fyBleWatchAt < FY_BLE_WATCHDOG_MS) return;
@@ -2396,6 +2417,8 @@ void setup() {
   fyLoadBeepMask();
 
   // SPIFFS — format on first boot if missing. Non-fatal if it fails.
+  // fySpiffsReady stays false without it, which turns every save into a no-op.
+#if FY_SESSION_PERSIST
   if (SPIFFS.begin(true)) {
     fySpiffsReady = true;
     dualPrintln("[flockyou] SPIFFS ready");
@@ -2403,6 +2426,9 @@ void setup() {
   } else {
     dualPrintln("[flockyou] SPIFFS init FAILED — running without persistence");
   }
+#else
+  dualPrintln("[flockyou] session persistence off (FY_SESSION_PERSIST=0)");
+#endif
 
 #if FY_ENABLE_WIFI
   WiFi.mode(WIFI_MODE_NULL);

@@ -72,11 +72,27 @@ static inline int8_t rwPhoneCatFor(int sc, bool flockSig, bool axon, bool target
   if (sc == SC_FLEET)                 return RW_FLEET;
   if (sc == SC_FLOCK || sc == SC_ALPR) return RW_FLOCK;
   if (sc == SC_RING || sc == SC_CCTV || sc == SC_DRONE) return RW_LOW;
-  // "(Flock?)" prefixes (Liteon, Espressif, Samsung, ...) are shared with
-  // laptops, phones and IoT gear: only the wildcard-probe behaviour makes a
-  // hit on one worth an alert.
-  if (probe)                          return RW_FLOCK;
+  // "(Flock?)" prefixes (Liteon, Espressif, Atheros, ...) are shared with
+  // laptops, phones and IoT gear, and those send wildcard probes too: the
+  // probe alone is shown ("Flock camera?") but stays silent. The IE
+  // fingerprint (tier 4) arrives as flockSig and beeps as Flock.
+  if (probe)                          return RW_LOW;
   return -1;
+}
+
+// A later hit on a device the tracker already knows: should its category
+// (and label) change to this hit's?
+//   road: the hit came from an SSID / BLE-name rule (rw_roadsig.h)
+// A higher tier always wins, except that a transit / consumer demotion
+// (fleet -> low) sticks. An SSID rule also beats the bare vendor OUI of a
+// fleet router at the same tier: a Cradlepoint's beacon queues its OUI hit
+// first and its "TWN Ring" SSID hit second, and the SSID is what says
+// whose router it is (agency -> police, Ford Pro -> low).
+static inline bool rwTrackAdopt(int8_t haveCat, uint8_t haveTier, int8_t cat, uint8_t tier,
+                                bool road) {
+  if (haveCat == RW_LOW && cat == RW_FLEET) return false;
+  if (tier > haveTier) return true;
+  return road && haveCat == RW_FLEET && cat != RW_FLEET;
 }
 
 // Alert-queue admission. The sniffer queues a hit for every matching frame,
@@ -151,6 +167,7 @@ enum RwSound : uint8_t {
 
 struct RwAlertState {
   bool     known;
+  int8_t   c;           // category of the last line
   bool     closeOn;     // above the close threshold (alarm already given)
   int16_t  base;        // strongest level while arriving; the settled baseline
   uint32_t firstAt, lastAt, remindAt;
@@ -163,11 +180,15 @@ struct RwAlertOut { RwSound snd; bool isNew; bool settled; bool geiger; };
 static inline RwAlertOut rwAlertDecide(RwAlertState& s, const RwAlertIn& in, uint32_t now,
                                        uint32_t& lastDroneAt) {
   RwAlertOut o = {RW_SND_NONE, false, false, false};
-  o.isNew = rwRemoteIsNew(in.lineNew, s.known, now - s.lastAt, RW_ALERT_FORGET_MS);
+  // A device that turns more urgent (a fleet router whose agency SSID shows
+  // up after its first beep) is announced again as what it now is.
+  const bool promoted = s.known && in.c < s.c && in.c != RW_LOW;
+  o.isNew = rwRemoteIsNew(in.lineNew, s.known, now - s.lastAt, RW_ALERT_FORGET_MS) || promoted;
   if (o.isNew) {
     s = RwAlertState{};
     s.known = true; s.firstAt = now; s.remindAt = now; s.base = in.r;
   }
+  s.c       = in.c;
   s.lastAt  = now;
   o.settled = now - s.firstAt >= RW_SETTLED_MS;
 
