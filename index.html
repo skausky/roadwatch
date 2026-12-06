@@ -281,7 +281,12 @@ function handle(msg, demo, line){
   if (line && !demo) keepRaw(line);
   const now = Date.now();
   let t = tracks.get(msg.m);
-  const isNew = !t || now - t.last > REALERT_MS;
+  // A device that turns more urgent (a fleet router whose agency SSID shows
+  // up, a silent "Flock camera?" confirmed by its fingerprint) is announced
+  // again as what it now is. Same rule as the buzzer (rw_policy.h).
+  const cat = msg.c | 0;
+  const promoted = !!t && cat !== LOW && cat < t.cat;
+  const isNew = !t || now - t.last > REALERT_MS || promoted;
   if (!t){ t = { mac: msg.m, best: -127, name: '' }; tracks.set(msg.m, t); }
   Object.assign(t, {
     label: msg.l, cat: msg.c | 0, src: msg.s === 'w' ? 'Wi-Fi' : 'Bluetooth',
