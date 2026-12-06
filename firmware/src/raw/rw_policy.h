@@ -194,7 +194,7 @@ static inline RwAlertOut rwAlertDecide(RwAlertState& s, const RwAlertIn& in, uin
 
   if (in.drone) {
     if (o.isNew && (!lastDroneAt || now - lastDroneAt >= RW_DRONE_GAP_MS)) {
-      lastDroneAt = now | 1;
+      lastDroneAt = now ? now : 1;
       o.snd = RW_SND_DRONE;
     }
     return o;
@@ -292,7 +292,7 @@ static inline RwMergeOut rwMerge(RwMergeState& s, bool fresh, const RwMergeIn& i
   RwMergeOut o = {true, in.isNew, in.close, in.c, in.t};
   if (fresh) {
     s.owner = in.board; s.c = in.c; s.r = in.r; s.at = now;
-    s.closeAt = in.close ? (now | 1) : 0;
+    s.closeAt = in.close ? (now ? now : 1) : 0;
     return o;
   }
   o.isNew = false;
@@ -303,6 +303,6 @@ static inline RwMergeOut rwMerge(RwMergeState& s, bool fresh, const RwMergeIn& i
   if (!o.forward) return o;
   if (!owner) o.t = (int16_t)(in.r - s.r);   // trend against what the phone last got
   s.owner = in.board; s.c = o.c; s.r = in.r; s.at = now;
-  if (o.close) s.closeAt = now | 1;
+  if (o.close) s.closeAt = now ? now : 1;
   return o;
 }

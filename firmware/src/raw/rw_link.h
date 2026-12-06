@@ -320,7 +320,7 @@ static void rwBuzzTest(int p) {
     case 1: rwPlay(RW_PAT_FLEET,  5); break;
     case 2: rwPlay(RW_PAT_FLOCK,  5); break;
     case 3: rwPlay(RW_PAT_CLOSE,  5); break;
-    case 4: rwDemoAt = millis() | 1;  break;
+    case 4: { const uint32_t m = millis(); rwDemoAt = m ? m : 1; }  break;
     case 5: rwPlay(RW_PAT_DRONE,  5); break;
     default: break;
   }
@@ -360,7 +360,7 @@ static void rwAlert(const RwHit& h) {
       rwPoliceRssi   = h.r;
       rwPolicePeakAt = now;
     }
-    rwPoliceAt = now | 1;
+    rwPoliceAt = now ? now : 1;
   }
   if (o.snd == RW_SND_CLOSE) { rwPlay(RW_PAT_CLOSE, 4); return; }   // ignores the tier mute
   if (!tierAudible(h.cf)) return;   // the Flask dashboard's per-tier mute still applies
@@ -1160,7 +1160,7 @@ static void rwNoteTransit(const uint8_t* mac, int rule) {
     if (memcmp(rwTransit[i].tail, mac + 3, 3) == 0) { slot = i; break; }
   if (slot < 0) { slot = rwTransitNext; rwTransitNext = (rwTransitNext + 1) % RW_TRANSIT_SLOTS; }
   memcpy(rwTransit[slot].tail, mac + 3, 3);
-  rwTransit[slot].at = millis() | 1;
+  { const uint32_t m = millis(); rwTransit[slot].at = m ? m : 1; }
   rwTransit[slot].rule = (int8_t)rule;
 
   // Demote a fleet router already being tracked: before its first alert if
@@ -1422,15 +1422,18 @@ static const uint16_t RW_PAT_LINKLOST[] = {350, 250, 350, 250, 350, 0};
 
 static void rwLinkWatchTick() {
 #if !RW_LINK_CENTRAL && USE_BUZZER
-  static bool     everUp = false;
+  // Explicit flags, not "0 = unset" timestamps: `now | 1` is 1 ms in the
+  // future when millis() is even, `now - downAt` then wraps to ~4e9, and
+  // the warning fired on the very first tick (seen at boot, 2026-12-05).
+  static bool     everUp = false, down = false, warned = false;
   static uint32_t downAt = 0, warnedAt = 0;
   const uint32_t now = millis();
-  if (fyNusConnected > 0) { everUp = true; downAt = 0; warnedAt = 0; return; }
-  if (!downAt) downAt = now | 1;
+  if (fyNusConnected > 0) { everUp = true; down = false; warned = false; return; }
+  if (!down) { down = true; downAt = now; }
   const uint32_t grace = everUp ? RW_LINKLOST_MS : RW_LINKLOST_BOOT_MS;
   if (now - downAt < grace) return;
-  if (warnedAt && now - warnedAt < RW_LINKLOST_REPEAT_MS) return;
-  warnedAt = now | 1;
+  if (warned && now - warnedAt < RW_LINKLOST_REPEAT_MS) return;
+  warned = true; warnedAt = now;
   dualPrintln("[roadwatch] no link to RoadWatch-A — only B's own hits will beep");
   rwPlay(RW_PAT_LINKLOST, 2);
 #endif
